@@ -55,20 +55,23 @@ Understanding is the product; the visualization is the interface.
    favorites, last selection — and restored on reopen. Revisiting a repo
    never re-analyzes or regenerates what is already cached and unchanged.
 
-**Hard constraints.** Localhost web application, auto-opened in the browser.
-Single-user, local-only: no accounts, no telemetry, no network calls other
-than to the user's chosen LLM provider. One language in the first version —
-which one is your call; the design must keep adding languages a small change.
-File-level granularity — items are source files, not functions or classes.
+**Hard constraints.** Single-user, local-only: no accounts, no telemetry, no
+network calls other than to the user's chosen LLM provider. The form factor
+is your call — localhost web app, native desktop app, or something else —
+whatever gets the user from launch to the canvas with the least friction.
+One language in the first version — which one is your call; the design must
+keep adding languages a small change. File-level granularity — items are
+source files, not functions or classes.
 
 **Your call.** Choose, with your best judgment, everything the constraints
 above do not fix: the first language to support; the concrete stack and
-layout; the default LLM provider and how the user configures it; the CLI
-surface (including exactly what the subset argument accepts); the
-entry-point detection heuristics and what happens when several entry points
-are found; how dependencies crossing the subset boundary are treated (stubs,
-hidden, or flagged); and whether a non-supported-language repository fails
-with a clear error or is partially analyzed with unsupported files marked.
+layout; the default LLM provider and how the user configures it; how the
+user points the tool at a repository and an optional subset — a CLI is one
+option, not a requirement; the entry-point detection heuristics and what
+happens when several entry points are found; how dependencies crossing the
+subset boundary are treated (stubs, hidden, or flagged); and whether a
+non-supported-language repository fails with a clear error or is partially
+analyzed with unsupported files marked.
 
 **Quality bar.** Every numbered behavior above must be visibly satisfied by
 the result — a silently dropped requirement is a failure, not a
