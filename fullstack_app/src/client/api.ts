@@ -133,3 +133,18 @@ export async function updateThemePreference(
     body: JSON.stringify({ theme }),
   });
 }
+
+export async function fetchFileSource(
+  repoId: string,
+  filePath: string,
+): Promise<{
+  filePath: string;
+  content: string;
+  lineCount: number;
+  contentHash: string;
+}> {
+  return requestJson(
+    `/api/repos/${encodeURIComponent(repoId)}/source?path=${encodeURIComponent(filePath)}`,
+  );
+}
+

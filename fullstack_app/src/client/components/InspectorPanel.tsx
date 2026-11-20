@@ -1,7 +1,8 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
+  Code2,
   Compass,
   ExternalLink,
   RefreshCw,
@@ -15,23 +16,30 @@ import type {
   Role,
 } from '../../shared/types';
 import { MarkdownProse } from './MarkdownProse';
+import { PythonSourceViewer } from './PythonSourceViewer';
+
+export type InspectorTab = ExplanationLevel | 'source';
 
 interface InspectorPanelProps {
   repo: RepoModel;
   item: RepoFileItem | null;
   role: Role;
-  level: ExplanationLevel;
+  activeTab: InspectorTab;
   canGoBack: boolean;
   historyCount: number;
   isFavorite: boolean;
   explanation: ExplanationRecord | null;
   isGenerating: boolean;
   generationError: string | null;
+  sourceCode: string | null;
+  isLoadingSource: boolean;
+  sourceError: string | null;
   onGoBack: () => void;
   onSelectFile: (filePath: string) => void;
   onToggleFavorite: (filePath: string) => void;
-  onChangeLevel: (level: ExplanationLevel) => void;
+  onChangeTab: (tab: InspectorTab) => void;
   onRetryExplain: () => void;
+  onRetrySource: () => void;
   onIncludeOutsidePrefix: (filePath: string) => void;
 }
 
@@ -45,29 +53,42 @@ export function InspectorPanel({
   repo,
   item,
   role,
-  level,
+  activeTab,
   canGoBack,
   historyCount,
   isFavorite,
   explanation,
   isGenerating,
   generationError,
+  sourceCode,
+  isLoadingSource,
+  sourceError,
   onGoBack,
   onSelectFile,
   onToggleFavorite,
-  onChangeLevel,
+  onChangeTab,
   onRetryExplain,
+  onRetrySource,
   onIncludeOutsidePrefix,
 }: InspectorPanelProps) {
+  const [isSourceWide, setIsSourceWide] = useState(false);
+
+  const widthClass =
+    activeTab === 'source' && isSourceWide
+      ? 'w-full lg:w-[680px] xl:w-[760px]'
+      : 'w-full lg:w-[460px] xl:w-[500px]';
+
   if (!item) {
     return (
-      <aside className="w-full lg:w-[460px] xl:w-[500px] shrink-0 bg-white dark:bg-slate-900 border-l border-slate-200 dark:border-slate-800 flex items-center justify-center p-8 text-center">
+      <aside
+        className={`${widthClass} shrink-0 bg-white dark:bg-slate-900 border-l border-slate-200 dark:border-slate-800 flex items-center justify-center p-8 text-center`}
+      >
         <div>
           <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">
             No file selected
           </p>
           <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400 max-w-xs leading-relaxed">
-            Click any source file in the canvas to inspect its connections and generate an explanation tailored to your chosen audience.
+            Click any source file in the canvas to inspect its connections, view its source code, and generate an explanation tailored to your chosen audience.
           </p>
         </div>
       </aside>
@@ -75,7 +96,9 @@ export function InspectorPanel({
   }
 
   return (
-    <aside className="w-full lg:w-[460px] xl:w-[500px] shrink-0 bg-white dark:bg-slate-900 border-l border-slate-200 dark:border-slate-800 flex flex-col h-full overflow-hidden">
+    <aside
+      className={`${widthClass} shrink-0 bg-white dark:bg-slate-900 border-l border-slate-200 dark:border-slate-800 flex flex-col h-full overflow-hidden`}
+    >
       {/* Inspector Header */}
       <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 shrink-0">
         <div className="flex items-center justify-between gap-3">
@@ -140,22 +163,33 @@ export function InspectorPanel({
 
       {/* Scrollable Inspector Body */}
       <div className="flex-1 overflow-y-auto thin-scrollbar px-5 py-5 space-y-6">
-        {/* Explanation Depth Controls & Audience */}
+        {/* Explanation Depth & Source Controls */}
         <section>
-          <div className="flex items-center justify-between gap-3 mb-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
             <div className="text-xs text-slate-500 dark:text-slate-400">
-              Audience:{' '}
-              <span className="font-medium text-slate-800 dark:text-slate-200">
-                {ROLE_LABELS[role]}
-              </span>
+              {activeTab === 'source' ? (
+                <span>
+                  Python source ·{' '}
+                  <span className="font-medium text-slate-800 dark:text-slate-200">
+                    Read-only
+                  </span>
+                </span>
+              ) : (
+                <>
+                  Audience:{' '}
+                  <span className="font-medium text-slate-800 dark:text-slate-200">
+                    {ROLE_LABELS[role]}
+                  </span>
+                </>
+              )}
             </div>
 
             <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200/70 dark:border-slate-700">
               <button
                 type="button"
-                onClick={() => onChangeLevel('summary')}
+                onClick={() => onChangeTab('summary')}
                 className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                  level === 'summary'
+                  activeTab === 'summary'
                     ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm'
                     : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
                 }`}
@@ -164,27 +198,75 @@ export function InspectorPanel({
               </button>
               <button
                 type="button"
-                onClick={() => onChangeLevel('detailed')}
+                onClick={() => onChangeTab('detailed')}
                 className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                  level === 'detailed'
+                  activeTab === 'detailed'
                     ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm'
                     : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
                 }`}
               >
                 Detailed
               </button>
+              <button
+                type="button"
+                onClick={() => onChangeTab('source')}
+                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  activeTab === 'source'
+                    ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                }`}
+              >
+                <Code2 className="w-3.5 h-3.5" />
+                <span>Source</span>
+              </button>
             </div>
           </div>
 
-          {isGenerating && !explanation ? (
+          {activeTab === 'source' ? (
+            isLoadingSource && sourceCode === null ? (
+              <div className="space-y-2.5 py-3" aria-busy="true">
+                <p className="text-xs font-medium text-blue-700 dark:text-blue-400">
+                  Loading source for {item.path}…
+                </p>
+                <div className="h-3.5 bg-slate-100 dark:bg-slate-800 rounded w-11/12 animate-pulse" />
+                <div className="h-3.5 bg-slate-100 dark:bg-slate-800 rounded w-full animate-pulse" />
+                <div className="h-3.5 bg-slate-100 dark:bg-slate-800 rounded w-4/5 animate-pulse" />
+                <div className="h-3.5 bg-slate-100 dark:bg-slate-800 rounded w-9/12 animate-pulse" />
+              </div>
+            ) : sourceError && sourceCode === null ? (
+              <div className="p-4 rounded-lg border border-red-200 dark:border-red-900/60 bg-red-50/70 dark:bg-red-950/40">
+                <p className="text-xs font-semibold text-red-900 dark:text-red-200">
+                  Unable to load source code
+                </p>
+                <p className="mt-1 text-xs text-red-700 dark:text-red-300 leading-relaxed">
+                  {sourceError}
+                </p>
+                <button
+                  type="button"
+                  onClick={onRetrySource}
+                  className="mt-3 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-white dark:bg-slate-900 border border-red-200 dark:border-red-800 text-xs font-medium text-red-800 dark:text-red-200 hover:bg-red-50 dark:hover:bg-red-950/60"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  <span>Retry</span>
+                </button>
+              </div>
+            ) : sourceCode !== null ? (
+              <PythonSourceViewer
+                filePath={item.path}
+                content={sourceCode}
+                isExpanded={isSourceWide}
+                onToggleExpand={() => setIsSourceWide((w) => !w)}
+              />
+            ) : null
+          ) : isGenerating && !explanation ? (
             <div className="space-y-3 py-2" aria-busy="true">
               <p className="text-xs font-medium text-blue-700 dark:text-blue-400">
-                Generating {level} explanation for {ROLE_LABELS[role]}…
+                Generating {activeTab} explanation for {ROLE_LABELS[role]}…
               </p>
               <div className="h-3.5 bg-slate-100 dark:bg-slate-800 rounded w-11/12 animate-pulse" />
               <div className="h-3.5 bg-slate-100 dark:bg-slate-800 rounded w-full animate-pulse" />
               <div className="h-3.5 bg-slate-100 dark:bg-slate-800 rounded w-4/5 animate-pulse" />
-              {level === 'detailed' && (
+              {activeTab === 'detailed' && (
                 <>
                   <div className="h-3.5 bg-slate-100 dark:bg-slate-800 rounded w-10/12 animate-pulse mt-3" />
                   <div className="h-3.5 bg-slate-100 dark:bg-slate-800 rounded w-full animate-pulse" />
@@ -217,10 +299,10 @@ export function InspectorPanel({
                   Cached · {explanation.provider === 'gemini' ? 'Gemini' : 'Local LLM'} ·{' '}
                   <span className="font-mono">{explanation.model}</span>
                 </span>
-                {level === 'summary' && (
+                {activeTab === 'summary' && (
                   <button
                     type="button"
-                    onClick={() => onChangeLevel('detailed')}
+                    onClick={() => onChangeTab('detailed')}
                     className="inline-flex items-center gap-1 text-xs font-medium text-blue-600 dark:text-blue-400 hover:text-blue-700 dark:hover:text-blue-300 whitespace-nowrap"
                   >
                     <span>Read detailed</span>

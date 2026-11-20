@@ -479,6 +479,48 @@ async function startServer(): Promise<void> {
     }
   });
 
+  app.get('/api/repos/:repoId/source', async (req, res) => {
+    try {
+      const filePath = typeof req.query.path === 'string' ? req.query.path : '';
+      if (!filePath) {
+        res.status(400).json({ error: 'Query parameter "path" is required.' });
+        return;
+      }
+
+      const bundle = await loadRepoBundle(req.params.repoId);
+      if (!bundle) {
+        res.status(404).json({ error: 'Repository not found.' });
+        return;
+      }
+
+      const item = bundle.model.items[filePath];
+      if (!item) {
+        res.status(404).json({ error: `File not found in repository: ${filePath}` });
+        return;
+      }
+
+      let sourceCode = bundle.storedSources[item.path];
+      if (sourceCode === undefined && bundle.model.rootPath) {
+        sourceCode = await readRepoSourceFile(bundle.model.rootPath, item.path);
+      }
+      if (sourceCode === undefined) {
+        res.status(404).json({ error: `Source code unavailable for ${item.path}` });
+        return;
+      }
+
+      res.json({
+        filePath: item.path,
+        content: sourceCode,
+        lineCount: item.lineCount,
+        contentHash: item.contentHash,
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to load file source',
+      });
+    }
+  });
+
   app.get('/api/settings/provider', async (_req, res) => {
     try {
       const config = await getProviderConfig();

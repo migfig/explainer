@@ -1,16 +1,19 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Check,
   FolderGit2,
   GitFork,
   ListTree,
   Moon,
   Search,
   Sparkles,
+  Square,
   Star,
   Sun,
   X,
 } from 'lucide-react';
 import {
+  fetchFileSource,
   fetchOrGenerateExplanation,
   fetchReposIndex,
   fetchThemePreference,
@@ -21,7 +24,10 @@ import {
   updateThemePreference,
 } from './client/api';
 import { CanvasViewport } from './client/components/CanvasViewport';
-import { InspectorPanel } from './client/components/InspectorPanel';
+import {
+  InspectorPanel,
+  type InspectorTab,
+} from './client/components/InspectorPanel';
 import { OpenRepoModal } from './client/components/OpenRepoModal';
 import { ProviderModal } from './client/components/ProviderModal';
 import { SubsetModal } from './client/components/SubsetModal';
@@ -71,6 +77,23 @@ export default function App() {
   const [generatingKeys, setGeneratingKeys] = useState<Record<string, boolean>>({});
   const [generationErrors, setGenerationErrors] = useState<Record<string, string>>({});
 
+  // Inspector tab ('summary' | 'detailed' | 'source') & on-demand source code cache
+  const [showSource, setShowSource] = useState(false);
+  const [cachedSources, setCachedSources] = useState<Record<string, string>>({});
+  const [loadingSourceKeys, setLoadingSourceKeys] = useState<Record<string, boolean>>({});
+  const [sourceErrors, setSourceErrors] = useState<Record<string, string>>({});
+
+  // Non-blocking background summary batch state
+  const [batchStatus, setBatchStatus] = useState<{
+    running: boolean;
+    repoId: string;
+    role: Role;
+    total: number;
+    completed: number;
+    currentFile: string | null;
+    error: string | null;
+  } | null>(null);
+
   // Modals
   const [showOpenModal, setShowOpenModal] = useState(false);
   const [showProviderModal, setShowProviderModal] = useState(false);
@@ -78,6 +101,9 @@ export default function App() {
   const [showUnsupportedModal, setShowUnsupportedModal] = useState(false);
 
   const persistTimerRef = useRef<number | null>(null);
+  const batchRunIdRef = useRef(0);
+  const cachedExplanationsRef = useRef(cachedExplanations);
+  cachedExplanationsRef.current = cachedExplanations;
 
   // Apply theme class to <html> and persist to localStorage
   useEffect(() => {
@@ -112,10 +138,15 @@ export default function App() {
   }, []);
 
   const applyRepoState = useCallback((data: RepoStateResponse) => {
+    batchRunIdRef.current += 1;
+    setBatchStatus(null);
     setRepo(data.repo);
     setUiState(data.uiState);
     setCachedExplanations(data.cachedExplanations);
     setGenerationErrors({});
+    setCachedSources({});
+    setSourceErrors({});
+    setShowSource(false);
     setSearchQuery('');
     try {
       localStorage.setItem(LAST_REPO_STORAGE_KEY, data.repo.repoId);
@@ -219,9 +250,72 @@ export default function App() {
   const selectedPath = uiState?.lastSelectedPath ?? null;
   const activeRole = uiState?.role ?? 'junior-dev';
   const activeLevel = uiState?.level ?? 'summary';
+  const activeTab: InspectorTab = showSource ? 'source' : activeLevel;
   const activeExpKey = selectedPath
     ? `${selectedPath}::${activeRole}::${activeLevel}`
     : null;
+  const selectedItem = repo && selectedPath ? repo.items[selectedPath] ?? null : null;
+  const activeSourceKey =
+    repo && selectedItem ? `${repo.repoId}::${selectedItem.path}::${selectedItem.contentHash}` : null;
+
+  const triggerLoadSource = useCallback(
+    async (
+      targetRepoId: string,
+      filePath: string,
+      contentHash: string,
+      forceRetry = false,
+    ) => {
+      const key = `${targetRepoId}::${filePath}::${contentHash}`;
+      if (!forceRetry && cachedSources[key] !== undefined) return;
+      if (loadingSourceKeys[key]) return;
+
+      setLoadingSourceKeys((prev) => ({ ...prev, [key]: true }));
+      setSourceErrors((prev) => {
+        if (!prev[key]) return prev;
+        const copy = { ...prev };
+        delete copy[key];
+        return copy;
+      });
+
+      try {
+        const res = await fetchFileSource(targetRepoId, filePath);
+        setCachedSources((prev) => ({
+          ...prev,
+          [key]: res.content,
+        }));
+      } catch (err) {
+        setSourceErrors((prev) => ({
+          ...prev,
+          [key]: err instanceof Error ? err.message : 'Failed to load file source',
+        }));
+      } finally {
+        setLoadingSourceKeys((prev) => {
+          const copy = { ...prev };
+          delete copy[key];
+          return copy;
+        });
+      }
+    },
+    [cachedSources, loadingSourceKeys],
+  );
+
+  useEffect(() => {
+    if (!showSource || !repo || !selectedItem || !activeSourceKey) return;
+    if (cachedSources[activeSourceKey] !== undefined) return;
+    if (loadingSourceKeys[activeSourceKey]) return;
+    if (sourceErrors[activeSourceKey]) return;
+
+    triggerLoadSource(repo.repoId, selectedItem.path, selectedItem.contentHash);
+  }, [
+    showSource,
+    repo,
+    selectedItem,
+    activeSourceKey,
+    cachedSources,
+    loadingSourceKeys,
+    sourceErrors,
+    triggerLoadSource,
+  ]);
 
   const triggerExplainIfNeeded = useCallback(
     async (
@@ -350,11 +444,17 @@ export default function App() {
   };
 
   const handleChangeRole = (role: Role) => {
+    setShowSource(false);
     updateUiState((prev) => ({ ...prev, role }));
   };
 
-  const handleChangeLevel = (level: ExplanationLevel) => {
-    updateUiState((prev) => ({ ...prev, level }));
+  const handleChangeTab = (tab: InspectorTab) => {
+    if (tab === 'source') {
+      setShowSource(true);
+    } else {
+      setShowSource(false);
+      updateUiState((prev) => ({ ...prev, level: tab }));
+    }
   };
 
   const handleToggleFavoritesOnly = () => {
@@ -402,10 +502,121 @@ export default function App() {
       .slice(0, 12);
   }, [repo, searchQuery]);
 
-  const selectedItem = repo && selectedPath ? repo.items[selectedPath] ?? null : null;
+  const uncachedSummaryPaths = useMemo(() => {
+    if (!repo) return [];
+    return Object.values(repo.items)
+      .filter((item) => !cachedExplanations[`${item.path}::${activeRole}::summary`])
+      .sort((a, b) => {
+        if (a.isEntryPoint !== b.isEntryPoint) return a.isEntryPoint ? -1 : 1;
+        return a.path.localeCompare(b.path);
+      })
+      .map((item) => item.path);
+  }, [repo, activeRole, cachedExplanations]);
+
+  const handleStopBackgroundSummaries = useCallback(() => {
+    batchRunIdRef.current += 1;
+    setBatchStatus((prev) =>
+      prev ? { ...prev, running: false, currentFile: null } : null,
+    );
+  }, []);
+
+  const handleStartBackgroundSummaries = useCallback(async () => {
+    if (!repo || uncachedSummaryPaths.length === 0) return;
+
+    const runId = ++batchRunIdRef.current;
+    const targetRepoId = repo.repoId;
+    const targetRole = activeRole;
+    const queue = [...uncachedSummaryPaths];
+    const total = queue.length;
+
+    setBatchStatus({
+      running: true,
+      repoId: targetRepoId,
+      role: targetRole,
+      total,
+      completed: 0,
+      currentFile: queue[0] ?? null,
+      error: null,
+    });
+
+    let completed = 0;
+
+    for (const filePath of queue) {
+      if (batchRunIdRef.current !== runId) return;
+
+      const cacheKey = `${filePath}::${targetRole}::summary`;
+      if (cachedExplanationsRef.current[cacheKey]) {
+        completed += 1;
+        setBatchStatus((prev) =>
+          prev && batchRunIdRef.current === runId
+            ? { ...prev, completed }
+            : prev,
+        );
+        continue;
+      }
+
+      setBatchStatus((prev) =>
+        prev && batchRunIdRef.current === runId
+          ? { ...prev, currentFile: filePath }
+          : prev,
+      );
+
+      try {
+        const res = await fetchOrGenerateExplanation(
+          targetRepoId,
+          filePath,
+          targetRole,
+          'summary',
+        );
+        if (batchRunIdRef.current !== runId) return;
+
+        setCachedExplanations((prev) => ({
+          ...prev,
+          [cacheKey]: res.explanation,
+        }));
+        completed += 1;
+        setBatchStatus((prev) =>
+          prev && batchRunIdRef.current === runId
+            ? { ...prev, completed }
+            : prev,
+        );
+      } catch (err) {
+        if (batchRunIdRef.current !== runId) return;
+        const msg = err instanceof Error ? err.message : 'Generation failed';
+        setBatchStatus((prev) =>
+          prev && batchRunIdRef.current === runId
+            ? {
+                ...prev,
+                running: false,
+                currentFile: null,
+                error: msg,
+              }
+            : prev,
+        );
+        return;
+      }
+    }
+
+    if (batchRunIdRef.current === runId) {
+      setBatchStatus((prev) =>
+        prev
+          ? {
+              ...prev,
+              running: false,
+              currentFile: null,
+              completed: total,
+            }
+          : null,
+      );
+    }
+  }, [repo, activeRole, uncachedSummaryPaths]);
+
   const activeExplanation = activeExpKey ? cachedExplanations[activeExpKey] ?? null : null;
   const activeIsGenerating = activeExpKey ? Boolean(generatingKeys[activeExpKey]) : false;
   const activeGenError = activeExpKey ? generationErrors[activeExpKey] ?? null : null;
+  const activeSourceCode = activeSourceKey ? cachedSources[activeSourceKey] ?? null : null;
+  const activeIsLoadingSource = activeSourceKey ? Boolean(loadingSourceKeys[activeSourceKey]) : false;
+  const activeSourceError = activeSourceKey ? sourceErrors[activeSourceKey] ?? null : null;
 
   const canGoBack = Boolean(uiState && uiState.historyIndex > 0);
   const historyCount = uiState ? Math.max(0, uiState.historyIndex) : 0;
@@ -748,6 +959,49 @@ export default function App() {
                 ))}
               </div>
 
+              {/* Background Summarize All Trigger */}
+              {batchStatus?.running && batchStatus.repoId === repo.repoId ? (
+                <button
+                  type="button"
+                  onClick={handleStopBackgroundSummaries}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-blue-300 dark:border-blue-700 bg-blue-50 dark:bg-blue-950/60 text-blue-800 dark:text-blue-200 text-xs font-medium hover:bg-blue-100 dark:hover:bg-blue-950 transition-colors whitespace-nowrap shrink-0 tabular-nums"
+                  title="Stop background summary generation"
+                >
+                  <Square className="w-3 h-3 fill-current" />
+                  <span>
+                    Stop ({Math.min(batchStatus.completed + 1, batchStatus.total)}/{batchStatus.total})
+                  </span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={uncachedSummaryPaths.length === 0}
+                  onClick={handleStartBackgroundSummaries}
+                  title={
+                    uncachedSummaryPaths.length === 0
+                      ? 'All files already have cached summaries for this role'
+                      : `Generate summaries in the background for ${uncachedSummaryPaths.length} uncached files`
+                  }
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap shrink-0 tabular-nums ${
+                    uncachedSummaryPaths.length === 0
+                      ? 'border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-slate-400 dark:text-slate-500 cursor-default'
+                      : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:border-blue-400 dark:hover:border-blue-600 hover:bg-slate-50 dark:hover:bg-slate-700'
+                  }`}
+                >
+                  {uncachedSummaryPaths.length === 0 ? (
+                    <>
+                      <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                      <span>All summarized</span>
+                    </>
+                  ) : (
+                    <>
+                      <Sparkles className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                      <span>Summarize all ({uncachedSummaryPaths.length})</span>
+                    </>
+                  )}
+                </button>
+              )}
+
               {/* Theme Switcher */}
               {renderThemeSwitch()}
             </div>
@@ -755,41 +1009,115 @@ export default function App() {
 
           {/* Split Canvas + Inspector */}
           <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
-            <CanvasViewport
-              repo={repo}
-              mode={uiState.viewMode}
-              theme={theme}
-              selectedPath={selectedPath}
-              role={uiState.role}
-              favorites={uiState.favorites}
-              favoritesOnly={uiState.favoritesOnly}
-              collapsedDirs={uiState.collapsedDirs}
-              searchQuery={searchQuery}
-              cachedExplanations={cachedExplanations}
-              onSelectFile={handleSelectFile}
-              onToggleFavorite={handleToggleFavorite}
-              onToggleDir={handleToggleDir}
-              onClearFilters={() => {
-                setSearchQuery('');
-                updateUiState((prev) => ({ ...prev, favoritesOnly: false }));
-              }}
-            />
+            <div className="relative flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden">
+              <CanvasViewport
+                repo={repo}
+                mode={uiState.viewMode}
+                theme={theme}
+                selectedPath={selectedPath}
+                role={uiState.role}
+                favorites={uiState.favorites}
+                favoritesOnly={uiState.favoritesOnly}
+                collapsedDirs={uiState.collapsedDirs}
+                searchQuery={searchQuery}
+                cachedExplanations={cachedExplanations}
+                onSelectFile={handleSelectFile}
+                onToggleFavorite={handleToggleFavorite}
+                onToggleDir={handleToggleDir}
+                onClearFilters={() => {
+                  setSearchQuery('');
+                  updateUiState((prev) => ({ ...prev, favoritesOnly: false }));
+                }}
+              />
+
+              {/* Non-blocking Background Summary Progress HUD */}
+              {batchStatus && batchStatus.repoId === repo.repoId && (
+                <div
+                  role="status"
+                  aria-live="polite"
+                  className="absolute bottom-4 right-4 z-30 w-80 max-w-[calc(100%-2rem)] bg-white/95 dark:bg-slate-900/95 border border-slate-200 dark:border-slate-700/90 rounded-lg shadow-lg p-3 backdrop-blur-xs"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold text-slate-900 dark:text-slate-100 tabular-nums">
+                        {batchStatus.running
+                          ? `Generating summary ${Math.min(batchStatus.completed + 1, batchStatus.total)} of ${batchStatus.total}`
+                          : batchStatus.error
+                            ? `Stopped at ${batchStatus.completed} of ${batchStatus.total}`
+                            : `Cached ${batchStatus.completed} summaries`}
+                      </div>
+                      {batchStatus.currentFile && (
+                        <div className="mt-0.5 font-mono text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                          {batchStatus.currentFile}
+                        </div>
+                      )}
+                      {batchStatus.error && (
+                        <div className="mt-1 text-[11px] text-red-700 dark:text-red-300 line-clamp-2">
+                          {batchStatus.error}
+                        </div>
+                      )}
+                    </div>
+
+                    {batchStatus.running ? (
+                      <button
+                        type="button"
+                        onClick={handleStopBackgroundSummaries}
+                        className="px-2 py-1 rounded border border-slate-200 dark:border-slate-700 text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 shrink-0"
+                      >
+                        Stop
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setBatchStatus(null)}
+                        aria-label="Dismiss progress"
+                        className="p-1 rounded text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 shrink-0"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="mt-2.5 h-1.5 w-full rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                    <div
+                      className={`h-full origin-left transition-transform duration-200 ${
+                        batchStatus.error
+                          ? 'bg-red-500'
+                          : batchStatus.running
+                            ? 'bg-blue-600 dark:bg-blue-500'
+                            : 'bg-emerald-600 dark:bg-emerald-500'
+                      }`}
+                      style={{
+                        transform: `scaleX(${
+                          batchStatus.total > 0
+                            ? batchStatus.completed / batchStatus.total
+                            : 1
+                        })`,
+                      }}
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
 
             <InspectorPanel
               repo={repo}
               item={selectedItem}
               role={uiState.role}
-              level={uiState.level}
+              activeTab={activeTab}
               canGoBack={canGoBack}
               historyCount={historyCount}
               isFavorite={Boolean(selectedPath && uiState.favorites.includes(selectedPath))}
               explanation={activeExplanation}
               isGenerating={activeIsGenerating}
               generationError={activeGenError}
+              sourceCode={activeSourceCode}
+              isLoadingSource={activeIsLoadingSource}
+              sourceError={activeSourceError}
               onGoBack={handleGoBack}
               onSelectFile={handleSelectFile}
               onToggleFavorite={handleToggleFavorite}
-              onChangeLevel={handleChangeLevel}
+              onChangeTab={handleChangeTab}
               onRetryExplain={() => {
                 if (repo && selectedPath) {
                   triggerExplainIfNeeded(
@@ -797,6 +1125,16 @@ export default function App() {
                     selectedPath,
                     activeRole,
                     activeLevel,
+                    true,
+                  );
+                }
+              }}
+              onRetrySource={() => {
+                if (repo && selectedItem) {
+                  triggerLoadSource(
+                    repo.repoId,
+                    selectedItem.path,
+                    selectedItem.contentHash,
                     true,
                   );
                 }
