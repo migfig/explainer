@@ -1,0 +1,6 @@
+{
+  "name": "Explainer",
+  "description": "A local, single-user codebase map and role-adaptive explanation studio for understanding unfamiliar repositories.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
