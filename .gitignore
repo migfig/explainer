@@ -1,3 +1,5 @@
 .agents/
 .opencode/
 _bmad/
+_bmad-output/
+prompts/
